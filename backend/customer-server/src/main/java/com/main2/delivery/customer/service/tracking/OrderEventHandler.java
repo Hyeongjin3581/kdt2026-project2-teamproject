@@ -8,12 +8,15 @@ import org.springframework.stereotype.Component;
 
 import com.main2.delivery.common.exception.BusinessException;
 import com.main2.delivery.common.exception.CommonErrorCode;
+import com.main2.delivery.core.entity.NotificationEntity;
 import com.main2.delivery.core.entity.OrderEntity;
 import com.main2.delivery.core.entity.OrderStatus;
 import com.main2.delivery.core.event.OrderEvent;
 import com.main2.delivery.customer.dto.tracking.OrderStatusMessage;
 import com.main2.delivery.customer.repository.order.OrderRepository;
 import com.main2.delivery.customer.repository.tracking.TrackingRedisRepository;
+import com.main2.delivery.customer.service.notification.NotificationService;
+import com.main2.delivery.customer.service.notification.PushService;
 import com.main2.delivery.customer.service.payment.PaymentRefundService;
 
 import lombok.RequiredArgsConstructor;
@@ -30,6 +33,8 @@ public class OrderEventHandler {
 
     private final TrackingRedisRepository trackingRedisRepository;
     private final TrackingService trackingService;
+    private final NotificationService notificationService;
+    private final PushService pushService;
     private final PaymentRefundService paymentRefundService;
     private final OrderRepository orderRepository;
 
@@ -77,9 +82,27 @@ public class OrderEventHandler {
         }
 
         // [3] 구독 중인 앱 화면에 전달
+        String reason = stringValue(event.payload(), "reason");
         trackingService.push(new OrderStatusMessage(
                 event.orderId(), event.status().name(), cookingMinutes,
-                estimatedReadyAt, stringValue(event.payload(), "reason")));
+                estimatedReadyAt, reason));
+
+        // [4] 알림센터에 저장 (실패해도 주문 상태 전달은 이미 끝나서 로그만 남김)
+        NotificationEntity saved = null;
+        try {
+            saved = notificationService.createFromEvent(event, cookingMinutes, reason);
+        } catch (Exception e) {
+            log.warn("알림 저장 실패 eventId={}", event.eventId(), e);
+        }
+
+        // [5] 저장한 알림을 고객 기기로 푸시 (DB 트랜잭션이 끝난 뒤에 보냄, 실패해도 로그만)
+        if (saved != null) {
+            try {
+                pushService.sendToUser(event.userId(), saved.getTitle(), saved.getBody(), event.orderId());
+            } catch (Exception e) {
+                log.warn("푸시 발송 실패 eventId={}", event.eventId(), e);
+            }
+        }
     }
 
     // 필수값 확인
