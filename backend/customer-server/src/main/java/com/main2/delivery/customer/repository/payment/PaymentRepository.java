@@ -1,8 +1,11 @@
 package com.main2.delivery.customer.repository.payment;
 
+import java.time.LocalDateTime;
 import java.util.Optional;
+import java.util.List;
 
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
@@ -40,6 +43,40 @@ public interface PaymentRepository extends JpaRepository<PaymentEntity, Long> {
     @Modifying(clearAutomatically = true, flushAutomatically = true)
     @Query("UPDATE PaymentEntity p SET p.balanceAmount = p.balanceAmount + :amount WHERE p.id = :id")
     int restoreBalance(@Param("id") Long id, @Param("amount") int amount);
+
+    // [5] 만료 대상: 승인 전(READY·FAILED)인 채로 기준 시각보다 오래된 결제 (idx_payment_status 사용)
+    @Query("SELECT p FROM PaymentEntity p WHERE p.status IN :statuses AND p.createdAt < :cutoff ORDER BY p.createdAt")
+    List<PaymentEntity> findExpirable(@Param("statuses") List<PaymentStatus> statuses,
+                                      @Param("cutoff") LocalDateTime cutoff, Pageable pageable);
+
+    // [6] 조건부 만료: 아직 승인 전일 때만 EXPIRED (그사이 승인이 시작됐으면 0건 → 건너뜀)
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("UPDATE PaymentEntity p SET p.status = :expired WHERE p.id = :id AND p.status IN :waiting")
+    int expireIfWaiting(@Param("id") Long id, @Param("waiting") List<PaymentStatus> waiting,
+                        @Param("expired") PaymentStatus expired);
+
+    // [7] 오래 멈춘 결제: 이 상태로 바뀐 지(updated_at) 기준 시각이 지난 것
+    //     (created_at이 아니라 updated_at: 결제 페이지에 오래 있다가 방금 승인 시작한 건 건드리지 않게)
+    @Query("SELECT p FROM PaymentEntity p WHERE p.status = :status AND p.updatedAt < :cutoff ORDER BY p.updatedAt")
+    List<PaymentEntity> findStuck(@Param("status") PaymentStatus status,
+                                  @Param("cutoff") LocalDateTime cutoff, Pageable pageable);
+
+    // [8] 복구: 승인 중(CONFIRMING)일 때만 토스 승인 기록을 남기고 DONE (즉시 보상·스케줄러가 겹쳐도 1번)
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("UPDATE PaymentEntity p SET p.status = :done, p.paymentKey = :paymentKey, p.method = :method, "
+            + "p.approvedAt = :approvedAt, p.pgResponse = :raw WHERE p.id = :id AND p.status = :confirming")
+    int markApprovedIfConfirming(@Param("id") Long id, @Param("paymentKey") String paymentKey,
+                                 @Param("method") String method, @Param("approvedAt") LocalDateTime approvedAt,
+                                 @Param("raw") String raw, @Param("confirming") PaymentStatus confirming,
+                                 @Param("done") PaymentStatus done);
+
+    // [9] 복구: 토스에 승인 기록이 없으면 CONFIRMING → FAILED (돈 안 나감)
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("UPDATE PaymentEntity p SET p.status = :failed, p.failCode = :code, p.failMessage = :message, "
+            + "p.pgResponse = :raw WHERE p.id = :id AND p.status = :confirming")
+    int markFailedIfConfirming(@Param("id") Long id, @Param("code") String code, @Param("message") String message,
+                               @Param("raw") String raw, @Param("confirming") PaymentStatus confirming,
+                               @Param("failed") PaymentStatus failed);
 
     // 승인 시작: READY → CONFIRMING (동시에 온 두 번째 요청은 0건 → 409)
     default int markConfirming(Long id) {
