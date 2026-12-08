@@ -1,0 +1,95 @@
+# 디쉬패치 업주 웹
+
+업주(점주)용 웹. React 19, TypeScript, Vite. API는 백엔드 `owner-server`(8082)를 호출한다.
+
+## 실행
+1. Node 22 이상 설치
+2. `npm install`
+3. `cp .env.example .env.local` (기본값 그대로 써도 된다)
+4. 백엔드 `owner-server` 실행 (backend 저장소 README 참고)
+   - 로그인 토큰을 Redis에 저장하므로 `ddip-redis` 컨테이너도 켜져 있어야 한다 (꺼져 있으면 로그인이 500)
+   - 입점 신청은 주소를 카카오 API로 좌표로 바꾸므로 백엔드 `.env`에 `KAKAO_REST_API_KEY`가 있어야 한다
+5. `npm run dev` → http://localhost:5173
+
+| 명령 | 용도 |
+|---|---|
+| `npm run dev` | 개발 서버 |
+| `npm run build` | 타입 검사 + 배포용 빌드 (`dist/`) |
+| `npm run lint` | ESLint 검사 |
+| `npm run preview` | 빌드 결과 미리보기 |
+
+## API 호출
+- 모든 호출은 `src/api/client.ts`의 `client`(axios)를 쓴다.
+- `/api/...` 요청은 vite 프록시가 `OWNER_API_URL`(기본 `http://localhost:8082`)로 넘긴다. 로컬에서 CORS 설정이 필요 없다.
+
+## 로그인 없이 테스트하기
+`.env.local`의 `VITE_TEST_USER_ID`, `VITE_TEST_ROLE` 값이 백엔드의 `X-Test-User-Id`, `X-Test-Role` 헤더로 자동으로 붙는다.
+
+## 화면
+디자인: Figma `점주 웹` 페이지 (OWN-01 ~ OWN-24)
+
+로그인 뒤 화면은 모두 `components/layout/OwnerLayout.tsx`(상단 바 + 내비 바) 안에 그린다.
+
+| 경로 | 화면 | 디자인 | Jira |
+|---|---|---|---|
+| `/login` | 로그인 | OWN-01 | |
+| `/orders` | 주문판 (신규 팝업, 접수, 거절, 조리, 픽업, 영업 상태, 자동 취소 카운트다운, 조리 시간 추천) | OWN-02 ~ OWN-11, OWN-24 | 51, 67, 68, 43 |
+| `/store/apply` | 입점 신청 → 심사 중 | OWN-12 | 49, 17 |
+| `/store` | 가게 정보 | OWN-13 | 49, 17, 18 |
+| `/store/hours` | 영업시간·브레이크·휴무, 자동 전환 | OWN-14 | 66 |
+| `/menus` | 메뉴 목록 (대표·품절·숨김, 한정 수량 모달) | OWN-15, OWN-16 | 50, 15, 27, 64 |
+| `/menus/new`, `/menus/:menuId` | 메뉴 등록·수정 + 고객 앱 미리보기 | OWN-16 | 50, 15, 16 |
+| `/reviews`, `/reviews/:reviewId` | 리뷰 목록, 답글 작성 | OWN-17, OWN-18 | 55, 29 |
+| `/sales`, `/sales/orders` | 오늘 요약, 주문 내역 | OWN-19, OWN-20 | 51, 31 |
+| `/inventory`, `/inventory/stocktake`, `/inventory/purchase` | 재고 현황, 실사 보정, 발주 제안 | OWN-21 ~ OWN-23 | 52, 36, 65, 42 |
+
+주문판 상태 탭과 백엔드 `OrderStatus` 매핑은 `src/constants/order.ts`에 있다.
+
+### 목업과 백엔드 연동
+- **가게 정보·메뉴·리뷰는 owner-server와 연동한다.** `hooks/store/useCurrentStore.ts`가 `X-Test-User-Id` 점주의 가게(`VITE_TEST_STORE_ID`, 없으면 첫 가게)를 불러오고, 가게 정보(`storeApi`), 메뉴 목록·등록·수정·삭제·복사와 대표·품절·숨김(`menuApi`), 리뷰 목록과 답글 작성·수정·삭제(`reviewApi`)가 실제 DB를 읽고 쓴다.
+- 서버가 꺼져 있거나 점주에게 연결된 가게가 없으면 `src/mocks/` 목업으로 보여 주고, 상단 바 가게 이름 옆에 `목업`이 붙는다.
+- 수집 가게는 `owner_id`가 비어 있어서, 로컬 DB에서 테스트 점주에게 가게 하나를 연결해야 실제 데이터가 보인다:
+  ```sql
+  UPDATE store SET owner_id = 1 WHERE store_id = <가게 id>;  -- owner 테이블에 1번 점주가 있어야 한다
+  ```
+- 메뉴 한정 수량·카테고리, 가게 소개·포장 할인, 리뷰 사진·주문 정보, 요일별 영업시간·휴무일은 백엔드 API가 없어 화면에서만 바뀐다.
+- **사진은 `ImagePicker`가 고르는 즉시 owner-server에 올리고**(`imageApi`, `POST /api/owner/images`) 받은 주소를 가게 대표 이미지·메뉴 사진에 저장한다. 서버가 꺼져 있으면 브라우저 임시 주소(`blob:`)로 미리보기만 하고 서버에는 보내지 않는다.
+- **상단 바 영업중/준비중**은 가게의 실제 영업 상태(OPEN·PREPARING)이고 누르면 서버에 저장한다. 영업시간이 비어 있으면 영업중으로 바꿀 수 없다(서버가 거절, 토스트로 안내).
+- **입점 신청**은 `storeApi.apply`로 보내고, 신청 API에 없는 최소 주문 금액·대표 이미지는 만든 뒤 가게 수정으로 저장한다. 서버 카테고리 목록이 비어 있어 업종 카테고리는 아직 고를 수 없다.
+- **주문판·오늘 요약·주문 내역은 owner-server와 연동한다** (`orderApi`). 주문판은 진행 중 주문을 5초마다 다시 불러오고(쿠키 인증 전이라 SSE 대신), 접수·거절·조리 완료를 서버에 보낸다. 접수하면 바로 "조리중"이고 조리 시작·픽업·시간 추가 버튼은 서버 API가 생기면 붙인다.
+- **재고 현황의 재료 목록·등록은 store-server(8084, 매장 관리 시스템)와 연동한다** (`inventoryApi`). vite 프록시가 `/api/owner/saas`를 `STORE_API_URL`(기본 `http://localhost:8084`)로 넘긴다.
+  - 가게가 매장 관리에 가입하지 않았으면(`TENANT_NOT_FOUND`) 재고 화면에 "매장 관리 가입하기"가 나온다. 누르면 `POST /api/owner/saas/tenants`로 이 가게 전용 스키마를 만든다.
+  - 수량은 서버 기준 정수 g·ml·개다 (1.5kg → 1500g).
+  - 입고·실사 보정·변동 이력·레시피는 store-server API가 아직 없어 버튼을 막아 두었다. store-server가 꺼져 있으면 목업 재고를 보여 준다.
+- 영업시간, 한정 수량, 발주는 백엔드가 아직 없다. 타입(`types/*.ts`)에 화면이 기대하는 필드를 적어 두었다.
+
+## 폴더 규칙
+백엔드처럼 계층 먼저, 그 안에서 기능 폴더로 나눈다.
+기능: `auth`(로그인), `order`(주문판), `store`(가게·영업 상태·영업시간), `menu`, `review`, `sales`(오늘 요약·주문 내역), `inventory`(재고·발주), `image`
+
+```
+src/
+├── api/        서버 호출 함수            api/order/orderApi.ts
+├── hooks/      화면에서 쓰는 훅           hooks/order/useOrderBoard.ts
+├── pages/      라우트 하나당 화면 하나     pages/order/OrderBoardPage.tsx
+├── components/ 화면 조각                 components/order/OrderDetail.tsx
+│   ├── common/   버튼·상태 칩·모달·토스트·토글·알약 등 공통 부품
+│   └── layout/   공통 틀(OwnerLayout), 상단 바, 내비 바, 띠 배너, 로그아웃 모달
+├── constants/  상태 탭, 거절 사유 등 고정 값
+├── mocks/      백엔드 연동 전 목업 데이터
+├── types/      요청·응답 타입              types/order.ts, common.ts(백엔드 enum)
+├── router/     라우트 목록
+├── styles/     전역 CSS (색상 변수 포함)
+└── utils/      금액·시간 포맷 등
+```
+- 타입 이름·enum 값은 백엔드 DTO와 맞춘다 (`types/common.ts`의 `OrderStatus`, `Role`).
+- 새 화면은 `pages/기능/`에 만들고 `router/index.tsx`에 등록한다.
+- 컴포넌트 이름은 Figma `Components(점주)`의 이름을 따른다 (예: `점주/주문서 상세` → `OrderDetail`).
+
+## 브랜치
+`main`에는 PR로만 반영한다. 작업 브랜치 이름은 `feature/번호-설명` 또는 `feature/설명` (예: `feature/33-order-list`, `feature/order-list`).
+
+## 커밋 메시지
+`종류: 내용` 형식으로 쓴다. Jira 번호는 붙이지 않거나, 붙일 때는 `DUDU-` 없이 번호만 쓴다.
+예: `feat: 주문 목록 화면`, `feat: 주문 목록 화면 (#33)`, `fix: 메뉴 가격 입력 검증`
+종류: `feat`(기능), `fix`(수정), `refactor`(구조 개선), `docs`(문서), `test`(테스트), `chore`(설정·빌드)
