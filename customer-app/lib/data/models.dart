@@ -1,0 +1,530 @@
+/// 앱에서 쓰는 데이터 모델
+/// 필드 이름은 DB 컬럼(store, menu, orders …)과 API(camelCase) 기준으로 맞춤.
+library;
+
+class User {
+  const User({required this.userId, required this.loginId, required this.nickname, this.name, this.phone});
+
+  final int userId;
+  final String loginId; // 로그인 아이디 (영문 소문자·숫자 4~20자)
+  final String nickname;
+  final String? name;
+  final String? phone;
+}
+
+class StoreCategory {
+  const StoreCategory({required this.categoryId, required this.name, required this.emoji});
+
+  final int categoryId;
+  final String name;
+  final String emoji; // 피그마 일러스트 대신 임시 아이콘
+}
+
+class Store {
+  const Store({
+    required this.storeId,
+    required this.categoryId,
+    required this.storeName,
+    required this.storePhone,
+    required this.address,
+    required this.rating,
+    required this.reviewCount,
+    required this.distanceM,
+    required this.minOrderAmount,
+    required this.deliveryFee,
+    required this.openTime,
+    required this.closeTime,
+    required this.status,
+    required this.emoji,
+    this.firstOrderFree = false,
+    this.categoryName = '',
+    this.imageUrl,
+  });
+
+  final int storeId;
+  final int categoryId;
+  final String categoryName; // 서버 가게 목록은 카테고리 이름으로 옴
+  final String storeName;
+  final String storePhone;
+  final String address;
+  final double rating;
+  final int reviewCount;
+  final int distanceM;
+  final int minOrderAmount;
+  final int deliveryFee;
+  final String openTime; // "10:00"
+  final String closeTime; // "21:00"
+  final String status; // OPEN / PREPARING / PAUSED / CLOSED (V0 스키마 기준)
+  final String emoji;
+  final bool firstOrderFree;
+  final String? imageUrl; // 가게 대표 사진 (없으면 이모지)
+
+  bool get isOpen => status == 'OPEN';
+  String get statusLabel => switch (status) {
+        'OPEN' => '영업 중',
+        'PREPARING' => '준비 중',
+        'PAUSED' => '잠시 쉬어요',
+        _ => '영업 종료',
+      };
+}
+
+class Menu {
+  const Menu({
+    required this.menuId,
+    required this.storeId,
+    required this.menuName,
+    required this.menuCategory,
+    required this.price,
+    required this.emoji,
+    this.description,
+    this.isSoldOut = false,
+    this.isRepresentative = false,
+    this.imageUrl,
+  });
+
+  final int menuId;
+  final int storeId;
+  final String menuName;
+  final String menuCategory; // "든든한 덮밥"
+  final int? price; // NULL = 가격 미정
+  final String emoji;
+  final String? description;
+  final bool isSoldOut;
+  final bool isRepresentative;
+  final String? imageUrl; // 메뉴 사진 (없으면 이모지)
+
+  /// 장바구니에 담을 수 있는지 (가격 없음·품절 불가)
+  bool get canOrder => price != null && !isSoldOut;
+}
+
+class Address {
+  const Address({
+    required this.addressId,
+    required this.label,
+    required this.address,
+    required this.addressDetail,
+    this.jibun,
+    this.lat,
+    this.lng,
+    this.isDefault = false,
+  });
+
+  final int addressId;
+  final String label; // 집 / 회사 / 기타
+  final String address;
+  final String addressDetail;
+  final String? jibun;
+  final double? lat; // 저장된 위치: 수정 화면에서 지도를 이 위치로 열 때 씀
+  final double? lng;
+  final bool isDefault;
+
+  String get oneLine => '$address · $addressDetail';
+
+  Address copyWith({bool? isDefault, String? label, String? addressDetail}) => Address(
+        addressId: addressId,
+        label: label ?? this.label,
+        address: address,
+        addressDetail: addressDetail ?? this.addressDetail,
+        jibun: jibun,
+        lat: lat,
+        lng: lng,
+        isDefault: isDefault ?? this.isDefault,
+      );
+}
+
+/// 주소 검색 결과
+class AddressSearchResult {
+  const AddressSearchResult({
+    required this.roadAddress,
+    required this.buildingName,
+    required this.zipCode,
+    required this.jibun,
+    this.lat,
+    this.lng,
+  });
+
+  final String roadAddress;
+  final String buildingName;
+  final String zipCode;
+  final String jibun;
+  final double? lat; // 서버에 주소를 등록하려면 좌표가 필요함 (주소 검색 API 연동 후 채워짐)
+  final double? lng;
+}
+
+class CartItem {
+  CartItem({required this.menu, required this.quantity, String? cartItemId})
+      : cartItemId = cartItemId ?? '${menu.menuId}';
+
+  final Menu menu;
+  final int quantity;
+
+  /// 서버 장바구니 항목 번호 (지금은 메뉴 번호. 옵션이 생기면 서버에서 확장)
+  final String cartItemId;
+  int get itemAmount => (menu.price ?? 0) * quantity;
+
+  CartItem copyWith({int? quantity}) =>
+      CartItem(menu: menu, quantity: quantity ?? this.quantity, cartItemId: cartItemId);
+}
+
+/// 서버 장바구니 (GET /api/customer/cart 응답). 금액·주문 가능 여부는 서버 계산값
+class CartSnapshot {
+  const CartSnapshot({
+    this.storeId,
+    this.storeName,
+    this.items = const [],
+    this.menuAmount = 0,
+    this.deliveryFee = 0,
+    this.totalAmount = 0,
+    this.minOrderAmount = 0,
+    this.orderable = false,
+  });
+
+  static const empty = CartSnapshot();
+
+  final int? storeId;
+  final String? storeName;
+  final List<CartItem> items;
+  final int menuAmount;
+  final int deliveryFee;
+  final int totalAmount;
+  final int minOrderAmount;
+  final bool orderable;
+}
+
+/// 주문 상태 (DUDU-8 합의안 초안 기준)
+enum OrderStatus {
+  pending, // 접수 대기 (화면: 결제완료)
+  accepted, // 접수
+  cooking, // 조리 중
+  cooked, // 조리 완료 (Sprint 1 서버 흐름은 여기까지)
+  delivering, // 배달 중 (로봇 출발)
+  arrived, // 로봇 도착
+  delivered, // 배달 완료
+  canceled, // 고객 취소
+  rejected; // 점주 거절
+
+  /// 서버 상태 값(PENDING …) → 앱 상태. 모르는 값은 접수 대기로
+  static OrderStatus fromServer(String value) => switch (value) {
+        'PENDING' => OrderStatus.pending,
+        'ACCEPTED' => OrderStatus.accepted,
+        'COOKING' => OrderStatus.cooking,
+        'COOKED' => OrderStatus.cooked,
+        'DELIVERING' => OrderStatus.delivering,
+        'DELIVERED' => OrderStatus.delivered,
+        'CANCELED' => OrderStatus.canceled,
+        'REJECTED' => OrderStatus.rejected,
+        _ => OrderStatus.pending,
+      };
+
+  /// 화면의 진행 표시 위치 (orderSteps 순서)
+  /// '접수' 단계는 화면에서 뺌 → 가게가 접수하면 바로 '조리 중'으로 보여 줌
+  int get step => switch (this) {
+        OrderStatus.pending => 0,
+        OrderStatus.accepted => 1,
+        OrderStatus.cooking => 1,
+        OrderStatus.cooked => 2,
+        OrderStatus.delivering => 3,
+        OrderStatus.arrived => 4,
+        OrderStatus.delivered => 4,
+        OrderStatus.canceled => 0,
+        OrderStatus.rejected => 0,
+      };
+
+  bool get isCancelable => this == OrderStatus.pending;
+  bool get isFinished => this == OrderStatus.delivered || isCanceledLike;
+  bool get isCanceledLike => this == OrderStatus.canceled || this == OrderStatus.rejected;
+
+  String get badgeLabel => switch (this) {
+        OrderStatus.delivered => '배달 완료',
+        OrderStatus.canceled => '주문 취소',
+        OrderStatus.rejected => '주문 거절',
+        _ => '진행 중',
+      };
+}
+
+const orderSteps = ['접수 대기', '조리 중', '조리 완료', '배달 중', '도착'];
+
+/// 주문 생성(= 결제 준비) 결과 (DUDU-71)
+/// 서버가 결제대기(PAYMENT_PENDING)로 만들면 토스 결제창에 넘길 값이 같이 옴
+class CheckoutResult {
+  const CheckoutResult({
+    required this.orderId,
+    required this.needsPayment,
+    this.pgOrderId,
+    this.orderName,
+    this.amount,
+    this.order,
+  });
+
+  final int orderId;
+  final bool needsPayment; // 결제창을 거쳐야 하는지 (서버 status == PAYMENT_PENDING)
+  final String? pgOrderId; // 토스 orderId (서버가 만든 결제용 주문번호)
+  final String? orderName; // 결제창에 보일 상품명
+  final int? amount; // 서버가 고정한 결제 금액 (앱은 바꾸지 않고 그대로 넘김)
+  final Order? order; // 목 모드: 결제 없이 바로 만들어진 주문
+}
+
+/// 주문 추적 지도에 찍을 좌표 (GET /api/customer/orders/{id}/tracking)
+class TrackingPoints {
+  const TrackingPoints({
+    required this.storeLat,
+    required this.storeLng,
+    required this.destLat,
+    required this.destLng,
+  });
+
+  final double storeLat; // 가게
+  final double storeLng;
+  final double destLat; // 배달지 (주문 시점 주소)
+  final double destLng;
+}
+
+/// 주문의 결제·환불 내역 (GET /api/customer/orders/{id}/payment, DUDU-103)
+class PaymentDetail {
+  const PaymentDetail({
+    required this.paymentStatus,
+    required this.amount,
+    required this.refundedAmount,
+    required this.refundInProgress,
+    required this.method,
+    required this.refunds,
+  });
+
+  final String paymentStatus; // DONE, CANCELED, EXPIRED ...
+  final int amount; // 결제 금액
+  final int refundedAmount; // 실제로 환불이 끝난 금액
+  final bool refundInProgress; // 환불 처리 중 (토스 응답 대기·자동 재시도 대기)
+  final String? method; // 카드, 계좌이체 ...
+  final List<RefundRecord> refunds;
+
+  /// 돈이 나간 적 있는 결제인지 (승인 전·만료 결제는 환불할 게 없음)
+  bool get wasPaid => paymentStatus == 'DONE' || paymentStatus == 'PARTIAL_CANCELED' || paymentStatus == 'CANCELED';
+
+  bool get fullyRefunded => wasPaid && refundedAmount >= amount;
+
+  /// 마지막으로 환불이 끝난 시각
+  DateTime? get refundedAt {
+    final done = refunds.where((r) => r.status == 'DONE' && r.canceledAt != null).toList();
+    return done.isEmpty ? null : done.last.canceledAt;
+  }
+}
+
+class RefundRecord {
+  const RefundRecord({required this.amount, required this.reason, required this.status, this.canceledAt});
+
+  final int amount;
+  final String reason;
+  final String status; // REQUESTED, DONE, FAILED
+  final DateTime? canceledAt;
+}
+
+class OrderItem {
+  const OrderItem({required this.menuId, required this.menuName, required this.unitPrice, required this.quantity});
+
+  final int menuId;
+  final String menuName; // 주문 시점 이름 (스냅샷)
+  final int unitPrice; // 주문 시점 가격 (스냅샷)
+  final int quantity;
+
+  int get amount => unitPrice * quantity;
+}
+
+class Order {
+  const Order({
+    required this.orderId,
+    required this.orderKey,
+    required this.orderNo,
+    required this.storeId,
+    required this.storeName,
+    required this.storePhone,
+    required this.storeEmoji,
+    required this.items,
+    required this.menuAmount,
+    required this.deliveryFee,
+    required this.deliveryAddress,
+    required this.deliveryAddressDetail,
+    required this.paymentMethod,
+    required this.status,
+    required this.createdAt,
+    this.requestStore,
+    this.requestRider,
+    this.estimatedArrivalAt,
+    this.reviewed = false,
+    this.robotName = '띱로봇 #A-07',
+    this.remainingMeters,
+    this.menuSummary,
+    this.requestNote,
+    this.estimatedReadyAt,
+    this.cancelReason,
+  });
+
+  final int orderId;
+  final String orderKey;
+  final String orderNo; // DD260519-001
+  final int storeId;
+  final String storeName;
+  final String storePhone;
+  final String storeEmoji;
+  final List<OrderItem> items;
+  final int menuAmount;
+  final int deliveryFee;
+  final String deliveryAddress;
+  final String deliveryAddressDetail;
+  final String paymentMethod; // CARD / EASY_PAY
+  final OrderStatus status;
+  final DateTime createdAt;
+  final String? requestStore;
+  final String? requestRider;
+  final DateTime? estimatedArrivalAt;
+  final bool reviewed;
+  final String robotName;
+  final int? remainingMeters;
+  final String? menuSummary; // 주문 목록 응답의 "후라이드 외 2개" (목록에는 items가 없음)
+  final String? requestNote; // 서버 요청사항 (가게·배달 요청을 합친 한 줄)
+  final DateTime? estimatedReadyAt; // 조리 예상 완료 시각 (접수 때 서버가 계산)
+  final String? cancelReason; // 거절·취소 사유
+
+  int get totalPrice => menuAmount + deliveryFee;
+
+  String get itemSummary {
+    if (items.isEmpty) return menuSummary ?? '';
+    final first = items.first;
+    final rest = items.length - 1;
+    return rest > 0 ? '${first.menuName} 외 $rest개' : '${first.menuName} ${first.quantity}개';
+  }
+
+  String get paymentLabel => paymentMethod == 'CARD' ? '카드 결제' : '간편결제';
+
+  Order copyWith({
+    OrderStatus? status,
+    bool? reviewed,
+    DateTime? estimatedArrivalAt,
+    int? remainingMeters,
+    DateTime? estimatedReadyAt,
+    String? cancelReason,
+  }) =>
+      Order(
+        orderId: orderId,
+        orderKey: orderKey,
+        orderNo: orderNo,
+        storeId: storeId,
+        storeName: storeName,
+        storePhone: storePhone,
+        storeEmoji: storeEmoji,
+        items: items,
+        menuAmount: menuAmount,
+        deliveryFee: deliveryFee,
+        deliveryAddress: deliveryAddress,
+        deliveryAddressDetail: deliveryAddressDetail,
+        paymentMethod: paymentMethod,
+        status: status ?? this.status,
+        createdAt: createdAt,
+        requestStore: requestStore,
+        requestRider: requestRider,
+        estimatedArrivalAt: estimatedArrivalAt ?? this.estimatedArrivalAt,
+        reviewed: reviewed ?? this.reviewed,
+        robotName: robotName,
+        remainingMeters: remainingMeters ?? this.remainingMeters,
+        menuSummary: menuSummary,
+        requestNote: requestNote,
+        estimatedReadyAt: estimatedReadyAt ?? this.estimatedReadyAt,
+        cancelReason: cancelReason ?? this.cancelReason,
+      );
+}
+
+class Review {
+  const Review({
+    required this.reviewId,
+    required this.storeId,
+    required this.storeName,
+    required this.nickname,
+    required this.rating,
+    required this.body,
+    required this.menuSummary,
+    required this.createdAt,
+    this.orderId,
+    this.reply,
+  });
+
+  final int reviewId;
+  final int storeId;
+  final String storeName;
+  final String nickname;
+  final double rating;
+  final String body;
+  final String menuSummary;
+  final DateTime createdAt;
+  final int? orderId;
+  final String? reply;
+}
+
+/// SSE order-status 이벤트 (DUDU-35)
+class OrderStatusEvent {
+  const OrderStatusEvent({
+    required this.orderId,
+    required this.status,
+    this.cookingMinutes,
+    this.estimatedReadyAt,
+    this.reason,
+  });
+
+  final int orderId;
+  final OrderStatus status;
+  final int? cookingMinutes;
+  final DateTime? estimatedReadyAt;
+  final String? reason;
+}
+
+/// 카테고리 이름 → 임시 아이콘 (서버 카테고리에는 아이콘이 없음)
+String categoryEmoji(String name) {
+  const table = {
+    '한식': '🍚', '중식': '🥟', '일식': '🍣', '치킨': '🍗', '피자': '🍕', '분식': '🍢',
+    '카페': '☕', '디저트': '🍰', '패스트': '🍔', '버거': '🍔', '양식': '🍝', '족발': '🐷',
+    '보쌈': '🐷', '고기': '🥩', '회': '🐟', '해산물': '🦐', '야식': '🌙', '도시락': '🍱',
+    '아시안': '🍜', '찜': '🍲', '탕': '🍲', '샐러드': '🥗',
+  };
+  for (final entry in table.entries) {
+    if (name.contains(entry.key)) return entry.value;
+  }
+  return '🍽️';
+}
+
+/// 알림센터 한 줄 (DUDU-93). Flutter의 Notification과 이름이 겹쳐서 AppNotification
+class AppNotification {
+  const AppNotification({
+    required this.notificationId,
+    required this.orderId,
+    required this.status,
+    required this.title,
+    required this.body,
+    required this.read,
+    required this.createdAt,
+  });
+
+  final int notificationId;
+  final int orderId; // 누르면 이 주문의 추적 화면으로
+  final String status; // 알림 당시 주문 상태 (ACCEPTED 등)
+  final String title;
+  final String body;
+  final bool read;
+  final DateTime createdAt;
+
+  AppNotification copyWith({bool? read}) => AppNotification(
+        notificationId: notificationId,
+        orderId: orderId,
+        status: status,
+        title: title,
+        body: body,
+        read: read ?? this.read,
+        createdAt: createdAt,
+      );
+}
+
+/// 알림 목록 한 페이지 + 안 읽은 개수
+class NotificationPage {
+  const NotificationPage({required this.items, required this.unreadCount, required this.hasNext});
+
+  final List<AppNotification> items;
+  final int unreadCount;
+  final bool hasNext;
+}

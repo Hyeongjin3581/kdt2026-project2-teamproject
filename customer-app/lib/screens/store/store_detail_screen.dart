@@ -1,0 +1,487 @@
+import 'package:material_ui/material_ui.dart';
+
+import '../../core/format.dart';
+import '../../core/theme.dart';
+import '../../core/widgets.dart';
+import '../../data/models.dart';
+import '../../state/app_scope.dart';
+import '../cart/cart_screen.dart';
+import 'menu_detail_sheet.dart';
+
+/// USR-04_가게상세_메뉴 / 가게상세_리뷰 / 가게상세_장바구니담김
+class StoreDetailScreen extends StatefulWidget {
+  const StoreDetailScreen({super.key, required this.store, this.initialTab = 0});
+
+  final Store store;
+  final int initialTab;
+
+  @override
+  State<StoreDetailScreen> createState() => _StoreDetailScreenState();
+}
+
+class _StoreDetailScreenState extends State<StoreDetailScreen> {
+  late int _tab = widget.initialTab;
+  late Store _store = widget.store;
+  Future<List<Menu>>? _menus;
+  Future<List<Review>>? _reviews;
+  bool _started = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_started) return;
+    _started = true;
+    final api = AppScope.of(context).api;
+    _menus = api.getMenus(widget.store.storeId);
+    _reviews = api.getStoreReviews(widget.store.storeId);
+    _loadStore();
+  }
+
+  // 가게 상세 API로 영업시간·평점 최신값을 받아옴 (목록에서 넘어온 값에는 영업시간이 없음)
+  Future<void> _loadStore() async {
+    final api = AppScope.of(context).api;
+    try {
+      final store = await api.getStore(widget.store.storeId);
+      if (mounted) setState(() => _store = store);
+    } catch (_) {
+      // 실패하면 목록에서 받은 값을 그대로 보여줌
+    }
+  }
+
+  void _reloadMenus() {
+    setState(() => _menus = AppScope.of(context).api.getMenus(widget.store.storeId));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final store = _store;
+    final cart = AppScope.of(context).cart;
+    return Scaffold(
+      appBar: SubAppBar(
+        title: store.storeName,
+        actions: [
+          // 찜 하트 (DUDU-76, 서버 저장)
+          ListenableBuilder(
+            listenable: AppScope.of(context).app,
+            builder: (context, _) {
+              final app = AppScope.of(context).app;
+              final liked = app.isFavorite(store.storeId);
+              return IconButton(
+                tooltip: liked ? '찜 해제' : '찜하기',
+                icon: Icon(liked ? Icons.favorite : Icons.favorite_border,
+                    color: liked ? AppColors.primary : AppColors.textSecondary),
+                onPressed: () => app.toggleFavorite(store),
+              );
+            },
+          ),
+        ],
+      ),
+      body: CustomScrollView(
+        slivers: [
+          if (_tab == 0) ...[
+            SliverToBoxAdapter(
+              child: SizedBox(height: 180, child: FoodImage(emoji: store.emoji, imageUrl: store.imageUrl, radius: 0, grayscale: !store.isOpen)),
+            ),
+            SliverToBoxAdapter(
+              child: Transform.translate(offset: const Offset(0, -20), child: _StoreHeader(store: store)),
+            ),
+          ],
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 20),
+              child: Row(
+                children: [
+                  _TabLabel(label: '메뉴', selected: _tab == 0, onTap: () => setState(() => _tab = 0)),
+                  const SizedBox(width: 28),
+                  _TabLabel(label: '리뷰', selected: _tab == 1, onTap: () => setState(() => _tab = 1)),
+                ],
+              ),
+            ),
+          ),
+          const SliverToBoxAdapter(child: SizedBox(height: 12)),
+          if (_tab == 0) ...[
+            if (!store.isOpen) SliverToBoxAdapter(child: _ClosedNotice(store: store)),
+            _buildMenus(store),
+          ] else
+            SliverToBoxAdapter(child: _buildReviews(store)),
+          const SliverToBoxAdapter(child: SizedBox(height: 24)),
+        ],
+      ),
+      // 이 가게 메뉴가 장바구니에 있으면 하단 바 표시
+      bottomNavigationBar: ListenableBuilder(
+        listenable: cart,
+        builder: (context, _) {
+          if (cart.isEmpty || cart.store?.storeId != store.storeId) return const SizedBox.shrink();
+          return BottomCta(
+            child: PrimaryButton(
+              label: '${cart.totalCount}개 · ${won(cart.menuAmount)}  장바구니 보기',
+              onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const CartScreen())),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  // 메뉴판: 화면에 보이는 줄만 그리는 리스트 (메뉴 100개 이상 대비)
+  Widget _buildMenus(Store store) {
+    return FutureBuilder<List<Menu>>(
+      future: _menus,
+      builder: (context, snapshot) {
+        if (snapshot.hasError) {
+          return SliverToBoxAdapter(
+            child: _MessageView(message: '메뉴를 불러오지 못했어요.', onRetry: _reloadMenus),
+          );
+        }
+        if (!snapshot.hasData) {
+          return const SliverToBoxAdapter(
+            child: Padding(padding: EdgeInsets.all(40), child: Center(child: CircularProgressIndicator())),
+          );
+        }
+        final menus = snapshot.data!;
+        if (menus.isEmpty) {
+          return const SliverToBoxAdapter(child: EmptyView(emoji: '🍽️', message: '등록된 메뉴가 없어요.'));
+        }
+
+        // 대표 메뉴 → 나머지 순서로, 제목(String)과 메뉴(Menu)를 한 줄씩 펼침
+        final rows = <Object>[];
+        final reps = menus.where((m) => m.isRepresentative).toList();
+        final others = menus.where((m) => !m.isRepresentative).toList();
+        if (reps.isNotEmpty) {
+          rows.add('대표 메뉴');
+          rows.addAll(reps);
+        }
+        if (others.isNotEmpty) {
+          rows.add('메뉴');
+          rows.addAll(others);
+        }
+
+        return SliverPadding(
+          padding: const EdgeInsets.symmetric(horizontal: 20),
+          sliver: SliverList.builder(
+            itemCount: rows.length,
+            itemBuilder: (context, index) {
+              final row = rows[index];
+              if (row is String) {
+                return Padding(
+                  padding: const EdgeInsets.only(top: 16, bottom: 12),
+                  child: Text(row, style: AppText.subtitle),
+                );
+              }
+              return Padding(
+                padding: const EdgeInsets.only(bottom: 12),
+                child: _MenuTile(store: store, menu: row as Menu),
+              );
+            },
+          ),
+        );
+      },
+    );
+  }
+
+  // 리뷰 탭: 평균·개수는 가게 상세 값, 별점 분포는 받은 리뷰로 계산 (리뷰 API는 DUDU-28)
+  Widget _buildReviews(Store store) {
+    return FutureBuilder<List<Review>>(
+      future: _reviews,
+      builder: (context, snapshot) {
+        final reviews = snapshot.data ?? const <Review>[];
+        final dist = List<int>.filled(5, 0);
+        for (final r in reviews) {
+          if (r.rating <= 0) continue; // 별점 없는 수집 리뷰는 분포에서 뺌
+          var star = r.rating.round();
+          if (star < 1) star = 1;
+          if (star > 5) star = 5;
+          dist[5 - star]++;
+        }
+        final maxCount = dist.fold<int>(1, (m, v) => v > m ? v : m);
+
+        return Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 20),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const SizedBox(height: 8),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  SizedBox(
+                    width: 110,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text('${store.rating}', style: AppText.headline.copyWith(fontSize: 30)),
+                        const SizedBox(height: 16),
+                        StarRow(rating: store.rating, size: 18),
+                        const SizedBox(height: 6),
+                        Text('리뷰 ${store.reviewCount}개', style: AppText.small),
+                      ],
+                    ),
+                  ),
+                  Expanded(
+                    child: Column(
+                      children: [
+                        for (var i = 0; i < 5; i++)
+                          Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 4),
+                            child: Row(
+                              children: [
+                                SizedBox(width: 24, child: Text('${5 - i}점', style: AppText.small.copyWith(fontSize: 10))),
+                                Expanded(
+                                  child: ClipRRect(
+                                    borderRadius: BorderRadius.circular(4),
+                                    child: LinearProgressIndicator(
+                                      value: dist[i] / maxCount,
+                                      minHeight: 5,
+                                      backgroundColor: AppColors.section,
+                                      color: AppColors.primary,
+                                    ),
+                                  ),
+                                ),
+                                SizedBox(
+                                  width: 32,
+                                  child: Text('${dist[i]}', textAlign: TextAlign.right,
+                                      style: AppText.small.copyWith(fontSize: 10)),
+                                ),
+                              ],
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 24),
+              if (snapshot.hasError) const EmptyView(emoji: '⚠️', message: '리뷰를 불러오지 못했어요.'),
+              if (snapshot.hasData && reviews.isEmpty) const EmptyView(emoji: '📝', message: '아직 리뷰가 없어요.'),
+              for (final r in reviews) ...[
+                ReviewCard(review: r, showStore: false),
+                const SizedBox(height: 14),
+              ],
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _StoreHeader extends StatelessWidget {
+  const _StoreHeader({required this.store});
+
+  final Store store;
+
+  @override
+  Widget build(BuildContext context) {
+    final hours = store.openTime.isEmpty ? '영업시간 정보 없음' : '영업시간 ${store.openTime}~${store.closeTime}';
+    final info = store.distanceM > 0 ? '$hours  ·  ${distance(store.distanceM)}' : hours;
+    return Container(
+      padding: const EdgeInsets.fromLTRB(20, 20, 20, 0),
+      decoration: const BoxDecoration(
+        color: AppColors.background,
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(store.storeName, style: AppText.headline),
+          const SizedBox(height: 6),
+          Row(
+            children: [
+              const Icon(Icons.star_rounded, size: 18, color: AppColors.star),
+              const SizedBox(width: 2),
+              Text('${store.rating}', style: AppText.caption.copyWith(color: AppColors.textPrimary)),
+              Text('  (리뷰 ${store.reviewCount}개) ›', style: AppText.caption),
+              const Spacer(),
+              Text(store.statusLabel,
+                  style: AppText.caption.copyWith(color: store.isOpen ? AppColors.success : AppColors.textSecondary)),
+            ],
+          ),
+          const SizedBox(height: 18),
+          CardBox(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('최소주문 ${won(store.minOrderAmount)}     배달비 ${won(store.deliveryFee)}',
+                    style: AppText.caption.copyWith(color: AppColors.textPrimary)),
+                const SizedBox(height: 10),
+                Text(info, style: AppText.caption),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+// 영업 중이 아닐 때 메뉴판 위에 띄우는 안내
+class _ClosedNotice extends StatelessWidget {
+  const _ClosedNotice({required this.store});
+
+  final Store store;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(color: AppColors.section, borderRadius: BorderRadius.circular(12)),
+      child: Text('현재 ${store.statusLabel} · 지금은 메뉴를 담을 수 없어요', style: AppText.caption),
+    );
+  }
+}
+
+// 오류 문구 + 다시 시도 버튼
+class _MessageView extends StatelessWidget {
+  const _MessageView({required this.message, required this.onRetry});
+
+  final String message;
+  final VoidCallback onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.all(40),
+      child: Column(
+        children: [
+          Text(message, style: AppText.caption),
+          const SizedBox(height: 8),
+          TextButton(onPressed: onRetry, child: const Text('다시 시도')),
+        ],
+      ),
+    );
+  }
+}
+
+class _TabLabel extends StatelessWidget {
+  const _TabLabel({required this.label, required this.selected, required this.onTap});
+
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(vertical: 10),
+        decoration: BoxDecoration(
+          border: Border(bottom: BorderSide(color: selected ? AppColors.primary : Colors.transparent, width: 2)),
+        ),
+        child: Text(
+          label,
+          style: AppText.bodyBold.copyWith(color: selected ? AppColors.primary : AppColors.textSecondary),
+        ),
+      ),
+    );
+  }
+}
+
+class _MenuTile extends StatelessWidget {
+  const _MenuTile({required this.store, required this.menu});
+
+  final Store store;
+  final Menu menu;
+
+  @override
+  Widget build(BuildContext context) {
+    // 품절·가격 없음·영업 중 아님이면 담기 불가
+    final disabled = !menu.canOrder || !store.isOpen;
+    final reason = menu.isSoldOut
+        ? '품절'
+        : !store.isOpen
+            ? store.statusLabel
+            : '가격 문의';
+    final textColor = disabled ? AppColors.textTertiary : AppColors.textPrimary;
+    return CardBox(
+      onTap: disabled ? null : () => showMenuDetailSheet(context, store: store, menu: menu),
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (menu.isRepresentative) ...[
+                  Text('대표', style: AppText.small.copyWith(color: AppColors.primary)),
+                  const SizedBox(height: 4),
+                ],
+                Text(menu.menuName, style: AppText.subtitle.copyWith(color: textColor)),
+                if (menu.description != null && menu.description!.trim().isNotEmpty) ...[
+                  const SizedBox(height: 6),
+                  Text(
+                    menu.description!.replaceAll('\n', ' '),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: AppText.small.copyWith(color: disabled ? AppColors.textTertiary : AppColors.textSecondary),
+                  ),
+                ],
+                const SizedBox(height: 14),
+                Text(menu.price == null ? '가격 문의' : won(menu.price!), style: AppText.price.copyWith(color: textColor)),
+              ],
+            ),
+          ),
+          const SizedBox(width: 12),
+          if (disabled)
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                Text(reason, style: AppText.small.copyWith(color: AppColors.danger)),
+                const SizedBox(height: 24),
+                Text('담기 불가', style: AppText.small),
+              ],
+            )
+          else
+            FoodImage(emoji: menu.emoji, imageUrl: menu.imageUrl, width: 76, height: 76),
+        ],
+      ),
+    );
+  }
+}
+
+/// 리뷰 카드 (가게 상세 리뷰 탭 · 내가 쓴 리뷰 공통)
+class ReviewCard extends StatelessWidget {
+  const ReviewCard({super.key, required this.review, this.showStore = true});
+
+  final Review review;
+  final bool showStore;
+
+  @override
+  Widget build(BuildContext context) {
+    return SectionBox(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(child: Text(showStore ? review.storeName : review.nickname, style: AppText.bodyBold)),
+              Text(dateDot(review.createdAt), style: AppText.small),
+            ],
+          ),
+          // 별점 없는 수집(네이버) 리뷰는 별 대신 안 보여 줌
+          if (review.rating > 0) ...[
+            const SizedBox(height: 10),
+            StarRow(rating: review.rating, size: 18),
+          ],
+          if (review.menuSummary.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            Text('주문 메뉴 · ${review.menuSummary}', style: AppText.small),
+          ],
+          const SizedBox(height: 12),
+          Text(review.body, style: AppText.body),
+          if (review.reply != null) ...[
+            const SizedBox(height: 12),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(color: AppColors.background, borderRadius: BorderRadius.circular(12)),
+              child: Text('사장님 답글  ${review.reply}', style: AppText.caption),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
