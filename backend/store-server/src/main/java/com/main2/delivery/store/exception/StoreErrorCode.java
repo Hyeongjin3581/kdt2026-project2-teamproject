@@ -1,0 +1,32 @@
+package com.main2.delivery.store.exception;
+
+import com.main2.delivery.common.exception.ErrorCode;
+import lombok.Getter;
+import lombok.RequiredArgsConstructor;
+import org.springframework.http.HttpStatus;
+
+// 매장 관리 서버 에러 코드 (공통 코드는 common 의 CommonErrorCode 사용)
+@Getter
+@RequiredArgsConstructor
+public enum StoreErrorCode implements ErrorCode {
+
+    OWNER_ROLE_REQUIRED(HttpStatus.FORBIDDEN, "업주 계정만 사용할 수 있습니다."),
+    STORE_NOT_OWNER(HttpStatus.FORBIDDEN, "내 가게가 아닙니다."),
+    TENANT_ALREADY_EXISTS(HttpStatus.CONFLICT, "이미 매장 관리 시스템에 가입한 가게입니다."),
+    TENANT_MIGRATION_FAILED(HttpStatus.INTERNAL_SERVER_ERROR, "매장 데이터 공간을 만들지 못했습니다. 잠시 후 다시 시도해 주세요."),
+    TENANT_NOT_FOUND(HttpStatus.NOT_FOUND, "매장 관리 시스템에 가입하지 않은 가게입니다."),
+    // [목적] owner-server 에 물어보지 못함(꺼짐·느림·키 오류). "주인 아님"이 아니라 "확인 못 함" → 503
+    STORE_OWNER_CHECK_FAILED(HttpStatus.SERVICE_UNAVAILABLE, "가게 정보를 확인하지 못했습니다. 잠시 후 다시 시도해 주세요."),
+    // [목적] 같은 매장에 같은 이름 재료를 또 등록 (ingredient 표 uk_ingredient_name 위반) → 409
+    INGREDIENT_ALREADY_EXISTS(HttpStatus.CONFLICT, "같은 이름의 재료가 이미 있습니다."),
+    // [목적] 없는 재료이거나 이미 삭제된 재료를 수정 삭제하려함 -> 404
+    INGREDIENT_NOT_FOUND(HttpStatus.NOT_FOUND , "재료를 찾을수 없습니다."),
+    CUSTOM_COLUMN_ALREADY_EXISTS(HttpStatus.CONFLICT, "같은 이름의 항목이 이미 있습니다"),
+    CUSTOM_COLUMN_LIMIT_EXCEEDED(HttpStatus.CONFLICT, "항목은 최대 20개까지 추가할 수 있습니다."),
+    CUSTOM_COLUMN_UNIT_NOT_ALLOWED(HttpStatus.BAD_REQUEST, "단위는 숫자 항목에만 지정할 수 있습니다."),
+    // [목적] 정의는 저장했는데 ALTER(컬럼 추가)가 실패함 → 정의를 되돌리고 500
+    CUSTOM_COLUMN_CREATE_FAILED(HttpStatus.INTERNAL_SERVER_ERROR, "항목을 추가하지 못했습니다. 잠시후 다시 시도해주세요.");
+
+    private final HttpStatus status;
+    private final String message;
+}
